@@ -3,8 +3,14 @@ import { flushPromises, mount } from "@vue/test-utils";
 import { computed, defineComponent, h } from "vue";
 import { createI18n } from "vue-i18n";
 import SettingsItem from "@/components/settings/SettingsItem.vue";
+import { searchSettings } from "@/settings/searchSettings";
+import en from "@/i18n/locales/en-US.json";
+import zh from "@/i18n/locales/zh-CN.json";
 import playerCategory from "./player";
 
+vi.mock("@/settings/schema", async () => ({
+  settingsSchema: [(await import("./player")).default],
+}));
 const mocks = vi.hoisted(() => ({
   enabled: false as boolean | string,
   cache: { enabled: false, cacheStreaming: false },
@@ -42,6 +48,22 @@ const item = playerCategory
 const transitionItem = playerCategory
   .sections!.flatMap((section) => section.items)
   .find((item) => item.key === "transitionMode")!;
+
+it("中英文均能按功能名称搜到分离模型管理", () => {
+  for (const [locale, messages] of [
+    ["zh-CN", zh],
+    ["en-US", en],
+  ] as const) {
+    const { t, te } = createI18n({
+      legacy: false,
+      locale,
+      messages: { [locale]: messages },
+    }).global;
+    const results = searchSettings(messages.vocalBalance.title, t, te);
+    expect(results.map((item) => item.itemKey)).toContain("vocalSeparationModel");
+  }
+});
+
 /** 创建点击后回传指定值的按钮桩组件 */
 const createButtonStub = (value: boolean | string) =>
   defineComponent({

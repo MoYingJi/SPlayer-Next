@@ -4,6 +4,7 @@ import { useMediaStore } from "@/stores/media";
 import { useSettingsStore } from "@/stores/settings";
 import { useOrpheusProtocol } from "@/composables/useOrpheusProtocol";
 import { useExternalFileHandler } from "@/composables/useExternalFileHandler";
+import { useSettingsDialog } from "@/settings/useSettingsDialog";
 import { useResponsiveLayout } from "@/composables/useResponsiveLayout";
 import { coverTransitionActive, installCoverTransitions } from "@/services/coverTransition";
 import {
@@ -16,6 +17,14 @@ const route = useRoute();
 const router = useRouter();
 const status = useStatusStore();
 const settings = useSettingsStore();
+const settingsDialog = useSettingsDialog();
+
+/** 从人声与伴奏面板定位到设置里的分离模型 */
+const openVocalModelSettings = (): void => {
+  status.vocalBalanceOpen = false;
+  settingsDialog.show("player", "vocalSeparationModel");
+};
+
 const { sidebarCollapsed } = useResponsiveLayout();
 
 // 接入 orpheus 协议唤起与外部音频文件播放
@@ -227,4 +236,8 @@ const playerBarInnerClass = computed(() => {
   <MusicCommentsDialog />
   <!-- 输出信息弹窗 -->
   <AudioInfoDialog />
+  <VocalBalanceControl
+    v-model:open="status.vocalBalanceOpen"
+    @open-settings="openVocalModelSettings"
+  />
 </template>

@@ -7,7 +7,7 @@ import {
   getPreparedAutoMixPlan,
   installPreparedAutoMixStems,
 } from "@main/services/playerPreload";
-import { extname } from "node:path";
+import { extname, isAbsolute, normalize } from "node:path";
 import { app, ipcMain, powerMonitor } from "electron";
 import { sendToMain } from "@main/utils/broadcast";
 import { readFileAutoEncoding } from "@main/utils/encoding";
@@ -62,6 +62,8 @@ import { JsPlayerEvent } from "@splayer/audio-engine";
 import type { JsMusicMetadata } from "@splayer/audio-engine";
 import type { AutoMixPrepareOptions, TransitionMode } from "@shared/types/automix";
 import { canAutoMix } from "@main/services/automix/planner";
+import { updateVocalPlayback } from "@main/services/vocalBalance/playback";
+import { resetVocalBalance } from "./vocalBalance";
 
 type AudioEngineModule = typeof import("@splayer/audio-engine");
 let eventPlayer: InstanceType<AudioEngineModule["AudioPlayer"]> | undefined;
@@ -75,6 +77,8 @@ interface CueRange {
 let activeCueRange: CueRange | null = null;
 /** 生效的网络地址刷新时间，交接到磁盘音源时清空 */
 let activeRefreshAt: number | undefined;
+/** 最近一次成功加载的曲目标识，停止和定位后仍用于识别同曲重播 */
+let loadedTrackKey: string | undefined;
 
 /** 从 Track 元数据提取 CUE 分轨范围 */
 const cueRangeFromTrack = (track: LoadOptions["meta"] | null | undefined): CueRange | null => {
@@ -174,6 +178,11 @@ const registerNativeEvents = (inst: InstanceType<AudioEngineModule["AudioPlayer"
       case "sourceError": {
         const terminal = event.type !== "stateChanged";
         const state = terminal ? "stopped" : ((event.state ?? "idle") as PlayerState);
+        updateVocalPlayback(
+          inst,
+          state,
+          activeCueRange ? (activeCueRange.startMs + activeCueRange.durationMs) / 1000 : undefined,
+        );
         if (event.type === "ended") {
           lastfm.onEnded();
           neteaseScrobble.onEnded();
@@ -235,6 +244,11 @@ const registerNativeEvents = (inst: InstanceType<AudioEngineModule["AudioPlayer"
         break;
       }
       case "position": {
+        updateVocalPlayback(
+          inst,
+          "playing",
+          activeCueRange ? (activeCueRange.startMs + activeCueRange.durationMs) / 1000 : undefined,
+        );
         const posMs = toDisplayPositionMs(toMs(event.position ?? 0));
         const durMs = toDisplayDurationMs(toMs(event.duration ?? 0));
         const endPosition = toDisplayPositionMs(
@@ -360,6 +374,24 @@ const completeTrackLoad = (
   const authoritative = options.meta ?? null;
   const autoPlay = options.autoPlay ?? true;
   const isRemote = authoritative != null && authoritative.source !== "local";
+  const trackKey = isRemote
+    ? JSON.stringify([authoritative.source, authoritative.id, authoritative.serverRevision ?? 0])
+    : JSON.stringify([
+        "local",
+        process.platform === "win32" && isAbsolute(source)
+          ? normalize(source).toLowerCase()
+          : source,
+        activeCueRange?.startMs,
+      ]);
+  if (
+    loadedTrackKey !== undefined &&
+    loadedTrackKey !== trackKey &&
+    !options.preservePlayback &&
+    !store.get("system.keepVocalBalanceOnTrackChange")
+  ) {
+    resetVocalBalance();
+  }
+  loadedTrackKey = trackKey;
   const remoteCover = isRemote ? (authoritative.coverOriginal ?? authoritative.cover) : undefined;
   const coverFetchUrl =
     remoteCover && /^(https?|streaming-cover):\/\//i.test(remoteCover) ? remoteCover : undefined;
