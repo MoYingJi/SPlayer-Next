@@ -3,6 +3,7 @@
  */
 
 import type { Track } from "@shared/types/player";
+import type { PlayerSettings } from "@/types/settings";
 import type { ResolvedTrackSource } from "@/services/audioSource";
 import { resolveTrackSource } from "@/services/audioSource";
 import { getNextTrackCandidate } from "@/core/player/candidate";
@@ -38,6 +39,17 @@ let stopContextWatch: (() => void) | null = null;
 let stopAutoMixComponents: (() => void) | null = null;
 
 /**
+ * 仅在允许交叉过渡时传递曲尾分析偏好
+ * @param player - 当前播放设置
+ * @returns 可用的交接偏好，关闭交叉过渡时为空
+ */
+const crossfadePreference = (player: PlayerSettings) =>
+  player.transitionMode === "crossfade" ||
+  (player.transitionMode === "automix" && player.automixCrossfadeFallback)
+    ? player.transitionPreference
+    : undefined;
+
+/**
  * 拼装上下文指纹，用于去重与作废
  * @param track - 下一曲候选及其本地文件或 CUE 信息
  * @returns 包含音源、音质和解析环境的上下文指纹
@@ -60,7 +72,7 @@ const buildContextKey = (track: Track): string => {
     track.cueEndMs ?? "",
     settings.player.songLevel,
     settings.player.transitionMode,
-    settings.player.transitionPreference,
+    crossfadePreference(settings.player),
     ...(settings.player.transitionMode === "automix"
       ? [isAutoMixReady(), status.speed, status.pitch, status.currentTrack?.id]
       : []),
@@ -296,18 +308,15 @@ export const scheduleNextTrackPreload = (): void => {
       let preparedId: string | undefined;
       let autoMixStartMs: number | undefined;
       if (source.provider === "local" || source.provider === "download" || source.fromCache) {
+        const mode =
+          settings.player.transitionMode === "none" ? "gapless" : settings.player.transitionMode;
+        const { cueStartMs, cueEndMs } = candidateTrack;
         const result = await window.api.player.prepareNext(
           id,
           source.source,
-          candidateTrack.cueStartMs,
-          settings.player.transitionMode !== "none"
-            ? settings.player.transitionPreference
-            : undefined,
-          settings.player.transitionMode === "automix"
-            ? { mode: "automix", endMs: candidateTrack.cueEndMs }
-            : settings.player.transitionMode === "none"
-              ? { mode: "gapless" }
-              : undefined,
+          cueStartMs,
+          crossfadePreference(settings.player),
+          mode === "crossfade" && cueEndMs == null ? undefined : { mode, endMs: cueEndMs },
         );
         if (token !== currentToken) return;
         if (result.ready) preparedId = id;
@@ -350,7 +359,7 @@ export const installNextTrackPreloadWatchers = (): void => {
     () => [
       settings.player.preloadNextTrack,
       settings.player.transitionMode,
-      settings.player.transitionPreference,
+      crossfadePreference(settings.player),
       ...(settings.player.transitionMode === "automix"
         ? [isAutoMixReady(), status.speed, status.pitch]
         : []),

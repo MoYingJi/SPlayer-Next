@@ -1,13 +1,14 @@
 import {
   prepareNextTrack,
   cancelPreparedTrack,
+  setPreparedVocalBalance,
   takeTransitionReady,
   setCurrentTransitionRange,
   getTransitionEndMs,
   getPreparedAutoMixPlan,
   installPreparedAutoMixStems,
 } from "@main/services/playerPreload";
-import { extname } from "node:path";
+import { extname, isAbsolute, normalize } from "node:path";
 import { app, ipcMain, powerMonitor } from "electron";
 import { sendToMain } from "@main/utils/broadcast";
 import { readFileAutoEncoding } from "@main/utils/encoding";
@@ -62,6 +63,8 @@ import { JsPlayerEvent } from "@splayer/audio-engine";
 import type { JsMusicMetadata } from "@splayer/audio-engine";
 import type { AutoMixPrepareOptions, PlaybackTransitionMode } from "@shared/types/automix";
 import { canAutoMix } from "@main/services/automix/planner";
+import { resetVocalPlayback, updateVocalPlayback } from "@main/services/vocalBalance/playback";
+import { resetVocalBalance } from "./vocalBalance";
 
 type AudioEngineModule = typeof import("@splayer/audio-engine");
 let eventPlayer: InstanceType<AudioEngineModule["AudioPlayer"]> | undefined;
@@ -75,6 +78,8 @@ interface CueRange {
 let activeCueRange: CueRange | null = null;
 /** 生效的网络地址刷新时间，交接到磁盘音源时清空 */
 let activeRefreshAt: number | undefined;
+/** 最近一次成功加载的曲目标识，停止和定位后仍用于识别同曲重播 */
+let loadedTrackKey: string | undefined;
 
 /** 从 Track 元数据提取 CUE 分轨范围 */
 const cueRangeFromTrack = (track: LoadOptions["meta"] | null | undefined): CueRange | null => {
@@ -174,6 +179,11 @@ const registerNativeEvents = (inst: InstanceType<AudioEngineModule["AudioPlayer"
       case "sourceError": {
         const terminal = event.type !== "stateChanged";
         const state = terminal ? "stopped" : ((event.state ?? "idle") as PlayerState);
+        updateVocalPlayback(
+          inst,
+          state,
+          activeCueRange ? (activeCueRange.startMs + activeCueRange.durationMs) / 1000 : undefined,
+        );
         if (event.type === "ended") {
           lastfm.onEnded();
           neteaseScrobble.onEnded();
@@ -237,6 +247,11 @@ const registerNativeEvents = (inst: InstanceType<AudioEngineModule["AudioPlayer"
       case "position": {
         // 暂停/停止后位置定时线程可能仍有滞后事件在回调队列中，忽略非播放态的过期位置
         if (inst.getStatus().state !== "playing") break;
+        updateVocalPlayback(
+          inst,
+          "playing",
+          activeCueRange ? (activeCueRange.startMs + activeCueRange.durationMs) / 1000 : undefined,
+        );
         const posMs = toDisplayPositionMs(toMs(event.position ?? 0));
         const durMs = toDisplayDurationMs(toMs(event.duration ?? 0));
         const endPosition = toDisplayPositionMs(
@@ -353,6 +368,32 @@ export const stopStreamingPlayer = (serverId: string): Promise<void> => {
 };
 
 /**
+ * 识别同曲续播和同一文件的不同 CUE 分轨，避免切换音质或缓存时误清零
+ * @param source - 实际音源
+ * @param options - 本次加载的曲目和续播选项
+ * @returns 曲目标识和是否沿用当前人声偏向
+ */
+const vocalTransition = (source: string, options: LoadOptions) => {
+  const { meta, preservePlayback } = options;
+  const key =
+    meta && meta.source !== "local"
+      ? JSON.stringify([meta.source, meta.id, meta.serverRevision ?? 0])
+      : JSON.stringify([
+          "local",
+          process.platform === "win32" && isAbsolute(source)
+            ? normalize(source).toLowerCase()
+            : source,
+          cueRangeFromTrack(meta)?.startMs,
+        ]);
+  const keep =
+    loadedTrackKey === undefined ||
+    loadedTrackKey === key ||
+    !!preservePlayback ||
+    store.get("system.keepVocalBalanceOnTrackChange");
+  return { key, keep };
+};
+
+/**
  * 在原生加载或交叉交接完成后统一更新媒体信息与播放统计
  * @param source - 当前曲目的实际音源
  * @param options - 当前曲目的权威元数据和播放上下文
@@ -369,6 +410,9 @@ const completeTrackLoad = (
   const authoritative = options.meta ?? null;
   const autoPlay = options.autoPlay ?? true;
   const isRemote = authoritative != null && authoritative.source !== "local";
+  const { key, keep } = vocalTransition(source, options);
+  if (!keep) resetVocalBalance();
+  loadedTrackKey = key;
   const remoteCover = isRemote ? (authoritative.coverOriginal ?? authoritative.cover) : undefined;
   const coverFetchUrl =
     remoteCover && /^(https?|streaming-cover):\/\//i.test(remoteCover) ? remoteCover : undefined;
@@ -515,6 +559,7 @@ export const registerPlayerIpc = (): void => {
         const remainingSeconds =
           Math.max(0, endMs - toMs(current.getPosition())) / 1000 / current.getSpeed();
         const currentEndSeconds = mode === "gapless" && !activeCueRange ? undefined : endMs / 1000;
+        current.setPreparedVocalBalance(id, vocalTransition(source, options).keep);
         const meta = await current.transitionToPrepared(
           id,
           source,
@@ -700,6 +745,10 @@ export const registerPlayerIpc = (): void => {
           cueRange || preparedAutoMix || options.startPosition != null
             ? toEnginePositionMs(options.startPosition ?? 0) / 1000
             : undefined;
+        if (options.preparedId)
+          inst.setPreparedVocalBalance(options.preparedId, vocalTransition(source, options).keep);
+        // 原生 load 会先释放旧解码器，暂停时加载失败不一定再有位置或状态事件
+        resetVocalPlayback();
         try {
           return await inst.load(source, autoPlay, options.preparedId, start);
         } catch (error) {
@@ -819,9 +868,9 @@ export const registerPlayerIpc = (): void => {
         neteaseScrobble.onRepeatOneRestart();
         lastfm.onRepeatOneRestart();
       }
-      const enginePositionMs = toEnginePositionMs(positionMs);
-      const positionSecs = enginePositionMs / 1000;
-      await getPlayer().seek(positionSecs);
+      // 定位会更换分离会话，保留备用 PCM，让新的曲尾位置重新触发预读
+      setPreparedVocalBalance(false);
+      await getPlayer().seek(toEnginePositionMs(positionMs) / 1000);
       if (seq !== loadSeq) return fail(ErrorCode.LOAD_SUPERSEDED);
       streamingPlayback.onStreamingSeek(positionMs);
       mediaService.setTimeline({

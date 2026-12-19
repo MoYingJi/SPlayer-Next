@@ -7,6 +7,7 @@ import { getActiveDeviceId } from "@/core/player";
 import { setDeviceVolume } from "@/services/deviceVolume";
 import { useStatusStore } from "@/stores/status";
 import AutoMixComponents from "@/components/settings/custom/AutoMixComponents.vue";
+import VocalSeparationModel from "@/components/settings/custom/VocalSeparationModel.vue";
 
 const playerCategory: SettingCategory = {
   id: "player",
@@ -51,6 +52,27 @@ const playerCategory: SettingCategory = {
           binding: { store: "settings", path: "system.player.loudnessNormalization" },
           defaultValue: false,
           tag: { text: "Beta" },
+        },
+      ],
+    },
+    {
+      id: "vocalBalance",
+      items: [
+        {
+          key: "vocalSeparationModel",
+          type: "custom",
+          component: VocalSeparationModel,
+          keywords: [
+            "settings.section.vocalBalance",
+            "vocalBalance.vocals",
+            "vocalBalance.backing",
+          ],
+        },
+        {
+          key: "keepVocalBalanceOnTrackChange",
+          type: "switch",
+          binding: { store: "settings", path: "system.system.keepVocalBalanceOnTrackChange" },
+          defaultValue: true,
         },
       ],
     },

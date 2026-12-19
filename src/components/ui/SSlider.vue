@@ -28,6 +28,10 @@ export interface SSliderProps {
   hideThumb?: boolean;
   /** 刻度标记：{ 值: 标签 } */
   marks?: Record<number, string>;
+  /** 在水平轨道上显示 marks 对应的刻度点 */
+  dots?: boolean;
+  /** 滑块的无障碍名称 */
+  ariaLabel?: string;
   /** 垂直方向 */
   vertical?: boolean;
   /** 中心填充 */
@@ -186,7 +190,7 @@ const onMarkClick = (value: number): void => {
 
 /** popover 是否可见（拖拽点 hover 或拖拽中） */
 const popoverVisible = computed(
-  () => props.showPopover && (isThumbHovering.value || isDragging.value),
+  () => props.showPopover && !!slots.popover && (isThumbHovering.value || isDragging.value),
 );
 
 /** 更新 popover 边缘避让偏移 */
@@ -240,7 +244,10 @@ const calcValueFromEvent = (e: MouseEvent | TouchEvent): number => {
   return Math.max(props.min, Math.min(props.max, parseFloat(stepped.toFixed(stepDecimals.value))));
 };
 
-/** 按下：开始拖拽，捕获指针 */
+/**
+ * 按下轨道时更新数值并捕获指针，移出轨道后仍可继续拖动
+ * @param e - 指针按下事件
+ */
 const onPointerDown = (e: PointerEvent): void => {
   if (props.disabled) return;
   e.preventDefault();
@@ -252,10 +259,14 @@ const onPointerDown = (e: PointerEvent): void => {
   emit("dragStart", value);
 };
 
-/** 移动：更新拖拽值 */
+/**
+ * 经过新的步进位置时才通知正在拖拽的调用方
+ * @param e - 拖动指针事件
+ */
 const onPointerMove = (e: PointerEvent): void => {
-  if (!isDragging.value) return;
+  if (!isDragging.value || props.disabled) return;
   const value = calcValueFromEvent(e);
+  if (value === dragValue.value) return;
   dragValue.value = value;
   emit("change", value);
 };
@@ -273,6 +284,13 @@ const onPointerUp = (): void => {
   <div
     ref="sliderRef"
     class="s-slider relative select-none"
+    :role="ariaLabel ? 'slider' : undefined"
+    :aria-label="ariaLabel"
+    :aria-valuemin="ariaLabel ? min : undefined"
+    :aria-valuemax="ariaLabel ? max : undefined"
+    :aria-valuenow="ariaLabel ? displayValue : undefined"
+    :aria-orientation="ariaLabel ? (vertical ? 'vertical' : 'horizontal') : undefined"
+    :aria-disabled="ariaLabel ? disabled : undefined"
     :class="[
       disabled ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer',
       vertical ? 'flex flex-col items-center h-full' : '',
@@ -304,7 +322,7 @@ const onPointerUp = (): void => {
       />
       <!-- 中心刻度线（仅 centerFill 模式） -->
       <div
-        v-if="centerFill"
+        v-if="centerFill && !dots"
         class="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-0.5 rounded-full bg-on-surface/20"
         :style="{ height: `${trackHeight + 6}px` }"
       />
@@ -329,8 +347,17 @@ const onPointerUp = (): void => {
           "
         />
       </div>
+      <template v-if="dots">
+        <span
+          v-for="(_, key) in marks"
+          :key="key"
+          aria-hidden="true"
+          class="pointer-events-none absolute size-1.5 rounded-full -translate-x-1/2 bg-surface-bright border border-solid border-on-surface-variant/55"
+          :style="{ left: `clamp(0.1875rem, ${toPercent(Number(key))}%, calc(100% - 0.1875rem))` }"
+        />
+      </template>
       <div
-        class="s-slider-thumb absolute rounded-full shadow-sm transition-[transform,opacity] duration-150"
+        class="absolute rounded-full shadow-sm transition-[transform,opacity] duration-150"
         :class="[
           thumbVisible ? 'scale-100 opacity-100' : 'scale-0 opacity-0',
           cover ? 'bg-cover/100' : 'bg-primary',
@@ -390,7 +417,7 @@ const onPointerUp = (): void => {
         />
       </div>
       <div
-        class="s-slider-thumb absolute rounded-full shadow-sm transition-[transform,opacity] duration-150"
+        class="absolute rounded-full shadow-sm transition-[transform,opacity] duration-150"
         :class="[
           thumbVisible ? 'scale-100 opacity-100' : 'scale-0 opacity-0',
           cover ? 'bg-cover/100' : 'bg-primary',
@@ -412,7 +439,12 @@ const onPointerUp = (): void => {
       <span
         v-for="(label, key) in marks"
         :key="key"
-        class="absolute text-xs text-on-surface-variant/50 leading-none select-none whitespace-nowrap cursor-pointer hover:text-on-surface-variant/80 transition-colors"
+        class="absolute text-xs leading-none select-none whitespace-nowrap cursor-pointer transition-colors"
+        :class="
+          dots
+            ? 'text-on-surface-variant hover:text-primary'
+            : 'text-on-surface-variant/50 hover:text-on-surface-variant/80'
+        "
         :style="{
           left: `${toPercent(Number(key))}%`,
           translate:
